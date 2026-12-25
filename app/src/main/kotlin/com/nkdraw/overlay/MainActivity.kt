@@ -11,6 +11,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 class MainActivity : Activity() {
+    private var waitingForPermission = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
@@ -21,31 +23,32 @@ class MainActivity : Activity() {
         }
         val title = TextView(this).apply {
             text = "NK DRAW"
-            textSize = 30f
+            textSize = 32f
             setTextColor(0xFF00E5FF.toInt())
             gravity = Gravity.CENTER
         }
         val subtitle = TextView(this).apply {
-            text = "Floating screen drawing tools"
-            textSize = 15f
-            setTextColor(0xFFB7C2D8.toInt())
+            text = "DRAW OVER ANY APP"
+            textSize = 13f
+            setLetterSpacing(0.16f)
+            setTextColor(0xFF9B5CFF.toInt())
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 28)
+            setPadding(0, 10, 0, 28)
         }
         val start = Button(this).apply {
-            text = "Enable drawing overlay"
+            text = "START DRAWING"
             setOnClickListener {
                 if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    waitingForPermission = true
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:$packageName")))
                 } else {
-                    startService(Intent(this@MainActivity, OverlayService::class.java))
-                    finish()
+                    launchOverlay()
                 }
             }
         }
         val note = TextView(this).apply {
-            text = "Allow “Display over other apps” permission. In drawing mode, touch input is used for drawing; lock the canvas to interact with your game again."
+            text = "Allow “Display over other apps” permission. Tap DRAW to sketch on the screen. Tap LOCK to let game touches pass through. Use CLOSE to stop the overlay."
             textSize = 13f
             setTextColor(0xFF8994AA.toInt())
             gravity = Gravity.CENTER
@@ -60,9 +63,19 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (Settings.canDrawOverlays(this) && intent.getBooleanExtra("resume_overlay", false)) {
-            startService(Intent(this, OverlayService::class.java))
-            finish()
+        if (waitingForPermission && Settings.canDrawOverlays(this)) {
+            waitingForPermission = false
+            launchOverlay()
         }
+    }
+
+    private fun launchOverlay() {
+        val intent = Intent(this, OverlayService::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        finish()
     }
 }
