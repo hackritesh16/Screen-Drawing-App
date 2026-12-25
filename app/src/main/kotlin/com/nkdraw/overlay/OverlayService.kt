@@ -115,6 +115,10 @@ class OverlayService : Service() {
         })
         rowTwo.addView(makeButton("HIDE/SHOW") {
             drawingsVisible = !drawingsVisible
+            if (!drawingsVisible) {
+                drawingEnabled = false
+                updateCanvasTouch()
+            }
             canvasView.visibility = if (drawingsVisible) View.VISIBLE else View.INVISIBLE
         })
         rowTwo.addView(makeButton("CLOSE") { stopSelf() })
@@ -235,7 +239,7 @@ class OverlayService : Service() {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    activePath = makeShape(event.x, event.y)
+                    if (mode != DrawMode.PEN) activePath = makeShape(event.x, event.y)
                     activePath?.let { drawings.add(Drawing(it, color, brushWidth)) }
                     activePath = null
                     invalidate()
