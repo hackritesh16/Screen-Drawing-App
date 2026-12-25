@@ -1,81 +1,75 @@
 package com.nkdraw.overlay
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
 class MainActivity : Activity() {
-    private var waitingForPermission = false
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(28, 32, 28, 32)
-            setBackgroundColor(0xFF080A12.toInt())
-        }
-        val title = TextView(this).apply {
-            text = "NK DRAW"
-            textSize = 32f
-            setTextColor(0xFF00E5FF.toInt())
-            gravity = Gravity.CENTER
-        }
-        val subtitle = TextView(this).apply {
-            text = "DRAW OVER ANY APP"
-            textSize = 13f
-            setLetterSpacing(0.16f)
-            setTextColor(0xFF9B5CFF.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 28)
-        }
-        val start = Button(this).apply {
-            text = "START DRAWING"
-            setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    waitingForPermission = true
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")))
-                } else {
-                    launchOverlay()
-                }
-            }
-        }
-        val note = TextView(this).apply {
-            text = "Allow “Display over other apps” permission. Tap DRAW to sketch on the screen. Tap LOCK to let game touches pass through. Use CLOSE to stop the overlay."
-            textSize = 13f
-            setTextColor(0xFF8994AA.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 0)
-        }
-        root.addView(title)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.gravity = Gravity.CENTER
+        root.setPadding(dp(28), dp(32), dp(28), dp(32))
+        root.setBackgroundColor(Neon.BG)
+
+        root.addView(label("NK DRAW", 36f, Neon.CYAN))
+        val subtitle = label("DRAW OVER ANY APP", 13f, Neon.PURPLE)
+        subtitle.letterSpacing = 0.16f
         root.addView(subtitle)
-        root.addView(start)
-        root.addView(note)
+
+        val start = label("START DRAWING", 16f, Neon.TEXT)
+        start.background = rounded(Neon.CHIP, 14, Neon.CYAN)
+        start.setPadding(dp(16), dp(16), dp(16), dp(16))
+        start.setOnClickListener { startDrawing() }
+        val params = LinearLayout.LayoutParams(dp(260), LinearLayout.LayoutParams.WRAP_CONTENT)
+        params.setMargins(0, dp(32), 0, dp(24))
+        root.addView(start, params)
+
+        root.addView(label(
+            "Allow Display over other apps. LOCKED mode passes touches to the app below. Tap \u2715 to close.",
+            13f, Neon.MUTED
+        ))
         setContentView(root)
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (waitingForPermission && Settings.canDrawOverlays(this)) {
-            waitingForPermission = false
+    private fun label(value: String, size: Float, color: Int): TextView {
+        val view = TextView(this)
+        view.text = value
+        view.textSize = size
+        view.setTextColor(color)
+        view.gravity = Gravity.CENTER
+        return view
+    }
+
+    private fun startDrawing() {
+        if (!Settings.canDrawOverlays(this)) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        } else {
             launchOverlay()
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // The overlay works even if notifications are denied.
+        if (requestCode == 1 && grantResults.isNotEmpty()) launchOverlay()
+    }
+
     private fun launchOverlay() {
-        val intent = Intent(this, OverlayService::class.java)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
+        startForegroundService(Intent(this, OverlayService::class.java))
         finish()
     }
 }
