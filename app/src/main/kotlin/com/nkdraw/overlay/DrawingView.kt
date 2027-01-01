@@ -22,7 +22,8 @@ class DrawingView(context: Context) : View(context) {
         set(value) {
             field = value
             cancelGesture()
-            activePlayShapes.clear()
+            prevPlayPoints.clear()
+            crossedThisDrag.clear()
             invalidate()
         }
 
@@ -35,6 +36,16 @@ class DrawingView(context: Context) : View(context) {
 
     var defaultColor: Int = Neon.CYAN
     var defaultStrokeWidth: Float = context.dp(5).toFloat()
+
+    var shapeAlpha: Float = 0.70f
+        set(value) {
+            field = value.coerceIn(0.15f, 1f)
+            invalidate()
+        }
+
+    fun commitOpacity() {
+        persist()
+    }
 
     var showLabels: Boolean = true
         set(value) {
@@ -69,8 +80,9 @@ class DrawingView(context: Context) : View(context) {
     private var dragDownY = 0f
     private var dragMoved = false
 
-    // PLAY mode state
-    private val activePlayShapes = HashMap<Int, Int>()
+    // PLAY mode state (exact drag-crossing + once-per-drag guard)
+    private val prevPlayPoints = HashMap<Int, Pair<Float, Float>>()
+    private val crossedThisDrag = HashMap<Int, MutableSet<Int>>()
     private val lastPlayedAt = HashMap<Int, Long>()
     private val flashStartAt = HashMap<Int, Long>()
 
@@ -125,6 +137,7 @@ class DrawingView(context: Context) : View(context) {
         if (pending != null) {
             pendingLoad = null
             showLabels = pending.showLabels
+            shapeAlpha = pending.shapeAlpha
             nextId = pending.nextId
             shapes = if (pending.canvasWidth > 0 && pending.canvasHeight > 0 &&
                 (pending.canvasWidth != w || pending.canvasHeight != h)
@@ -139,6 +152,7 @@ class DrawingView(context: Context) : View(context) {
             savedCanvasH = h
             notifySelection()
             invalidate()
+            onCanvasResized?.invoke()
             return
         }
 
@@ -211,7 +225,7 @@ class DrawingView(context: Context) : View(context) {
         }
 
         strokePaint.color = s.color
-        strokePaint.alpha = 255
+        strokePaint.alpha = (shapeAlpha * 255f).toInt().coerceIn(38, 255)
         strokePaint.strokeWidth = s.strokeWidth
         drawGeometry(canvas, s, strokePaint)
 
@@ -277,13 +291,17 @@ class DrawingView(context: Context) : View(context) {
         val clampedX = bx.coerceIn(halfW + context.dp(4), (width - halfW - context.dp(4)).coerceAtLeast(halfW + context.dp(4)))
         val clampedY = by.coerceIn(halfH + context.dp(4), (height - halfH - context.dp(4)).coerceAtLeast(halfH + context.dp(4)))
 
+        val badgeAlpha = ((0.35f + 0.65f * shapeAlpha) * 255f).toInt().coerceIn(90, 255)
         badgeRect.set(clampedX - halfW, clampedY - halfH, clampedX + halfW, clampedY + halfH)
         badgeBgPaint.color = if (flash > 0f) 0xEE183848.toInt() else 0xD90E1320.toInt()
+        badgeBgPaint.alpha = if (flash > 0f) 240 else (badgeAlpha * 0.85f).toInt()
         badgeStrokePaint.color = if (s.sound != SoundType.NONE) s.color else Neon.MUTED
+        badgeStrokePaint.alpha = badgeAlpha
         canvas.drawRoundRect(badgeRect, context.dp(8).toFloat(), context.dp(8).toFloat(), badgeBgPaint)
         canvas.drawRoundRect(badgeRect, context.dp(8).toFloat(), context.dp(8).toFloat(), badgeStrokePaint)
 
         badgeTextPaint.color = if (s.sound != SoundType.NONE) Neon.TEXT else Neon.MUTED
+        badgeTextPaint.alpha = badgeAlpha
         val baseline = clampedY - (fm.ascent + fm.descent) * 0.5f
         canvas.drawText(label, clampedX, baseline, badgeTextPaint)
     }
@@ -301,42 +319,109 @@ class DrawingView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val idx = event.actionIndex
                 val pid = event.getPointerId(idx)
-                checkPlayPointer(pid, event.getX(idx), event.getY(idx))
+                val x = event.getX(idx)
+                val y = event.getY(idx)
+                prevPlayPoints[pid] = x to y
+                crossedThisDrag[pid] = HashSet()
+                checkPlayCrossing(pid, x, y, x, y)
             }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until event.pointerCount) {
-                    checkPlayPointer(event.getPointerId(i), event.getX(i), event.getY(i))
+                    val pid = event.getPointerId(i)
+                    val cx = event.getX(i)
+                    val cy = event.getY(i)
+                    val prev = prevPlayPoints[pid] ?: (cx to cy)
+                    checkPlayCrossing(pid, prev.first, prev.second, cx, cy)
+                    prevPlayPoints[pid] = cx to cy
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                activePlayShapes.remove(event.getPointerId(event.actionIndex))
+                val pid = event.getPointerId(event.actionIndex)
+                prevPlayPoints.remove(pid)
+                crossedThisDrag.remove(pid)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                activePlayShapes.clear()
+                prevPlayPoints.clear()
+                crossedThisDrag.clear()
             }
         }
         return true
     }
 
-    private fun checkPlayPointer(pid: Int, x: Float, y: Float) {
-        val hit = hitTestShape(x, y, preferSound = true)
-        val previous = activePlayShapes[pid]
-        if (hit == null) {
-            activePlayShapes.remove(pid)
-            return
+    /**
+     * Checks both direct band hits and exact segment-crossing intersections from (px, py) to (cx, cy),
+     * so fast flick drags never miss a line, and each shape plays STRICTLY ONCE per drag gesture.
+     */
+    private fun checkPlayCrossing(pid: Int, px: Float, py: Float, cx: Float, cy: Float) {
+        val triggered = crossedThisDrag.getOrPut(pid) { HashSet() }
+        val candidates = shapes.filter { it.sound != SoundType.NONE && it.id !in triggered }
+        if (candidates.isEmpty()) return
+
+        val crossed = ArrayList<Pair<Float, ShapeItem>>()
+        for (s in candidates) {
+            val tol = max(s.strokeWidth * 0.5f + context.dp(8), context.dp(18).toFloat())
+            val hit = if (s.kind == ShapeKind.LINE) {
+                segmentsIntersect(px, py, cx, cy, s.x1, s.y1, s.x2, s.y2) ||
+                    pointToSegmentDistance(cx, cy, s.x1, s.y1, s.x2, s.y2) <= tol
+            } else {
+                val r = s.radius
+                val dPrev = hypot(px - s.x1, py - s.y1)
+                val dCurr = hypot(cx - s.x1, cy - s.y1)
+                ((dPrev - r) * (dCurr - r) <= 0f) || abs(dCurr - r) <= tol
+            }
+            if (hit) {
+                val distSq = if (s.kind == ShapeKind.LINE) {
+                    val mx = (s.x1 + s.x2) * 0.5f
+                    val my = (s.y1 + s.y2) * 0.5f
+                    (mx - px) * (mx - px) + (my - py) * (my - py)
+                } else {
+                    val d = hypot(px - s.x1, py - s.y1) - s.radius
+                    d * d
+                }
+                crossed.add(distSq to s)
+            }
         }
-        if (hit.id == previous) return
 
-        activePlayShapes[pid] = hit.id
-        if (hit.sound == SoundType.NONE) return
-
+        if (crossed.isEmpty()) return
+        crossed.sortBy { it.first }
         val now = SystemClock.uptimeMillis()
-        val last = lastPlayedAt[hit.id] ?: 0L
-        if (now - last >= PLAY_COOLDOWN_MS) {
-            lastPlayedAt[hit.id] = now
-            flashShape(hit.id)
-            onSoundTriggered?.invoke(hit.sound)
+        for ((_, s) in crossed) {
+            triggered.add(s.id)
+            val last = lastPlayedAt[s.id] ?: 0L
+            if (now - last >= PLAY_COOLDOWN_MS) {
+                lastPlayedAt[s.id] = now
+                flashShape(s.id)
+                onSoundTriggered?.invoke(s.sound)
+            }
         }
+    }
+
+    private fun segmentsIntersect(
+        ax: Float, ay: Float, bx: Float, by: Float,
+        cx: Float, cy: Float, dx: Float, dy: Float
+    ): Boolean {
+        fun cross(ox: Float, oy: Float, px: Float, py: Float, qx: Float, qy: Float): Float =
+            (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+
+        fun onSeg(px: Float, py: Float, qx: Float, qy: Float, rx: Float, ry: Float): Boolean =
+            px in min(qx, rx) - 0.5f..max(qx, rx) + 0.5f &&
+                py in min(qy, ry) - 0.5f..max(qy, ry) + 0.5f
+
+        val d1 = cross(cx, cy, dx, dy, ax, ay)
+        val d2 = cross(cx, cy, dx, dy, bx, by)
+        val d3 = cross(ax, ay, bx, by, cx, cy)
+        val d4 = cross(ax, ay, bx, by, dx, dy)
+
+        if (((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) &&
+            ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f))
+        ) {
+            return true
+        }
+        val eps = 0.001f
+        return (abs(d1) <= eps && onSeg(ax, ay, cx, cy, dx, dy)) ||
+            (abs(d2) <= eps && onSeg(bx, by, cx, cy, dx, dy)) ||
+            (abs(d3) <= eps && onSeg(cx, cy, ax, ay, bx, by)) ||
+            (abs(d4) <= eps && onSeg(dx, dy, ax, ay, bx, by))
     }
 
     private fun handleEditTouch(event: MotionEvent): Boolean {
@@ -564,7 +649,7 @@ class DrawingView(context: Context) : View(context) {
     private fun persist() {
         val w = if (width > 0) width else savedCanvasW
         val h = if (height > 0) height else savedCanvasH
-        ShapeStorage.save(context, shapes, nextId, w, h, showLabels)
+        ShapeStorage.save(context, shapes, nextId, w, h, showLabels, shapeAlpha)
         onShapesChanged?.invoke()
     }
 

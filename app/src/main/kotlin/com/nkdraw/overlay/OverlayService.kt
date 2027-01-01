@@ -49,6 +49,8 @@ class OverlayService : Service() {
     private lateinit var soundRow: LinearLayout
     private lateinit var styleRow: LinearLayout
     private lateinit var widthBar: SeekBar
+    private lateinit var opacityLabel: TextView
+    private lateinit var opacityBar: SeekBar
     private lateinit var hideButton: TextView
     private lateinit var labelsButton: TextView
     private lateinit var undoButton: TextView
@@ -81,6 +83,9 @@ class OverlayService : Service() {
             onSoundTriggered = { sound -> soundEngine.play(sound) }
             onSelectionChanged = { shape -> updateSelectionUi(shape) }
             onCanvasResized = {
+                val pct = ((canvasView.shapeAlpha * 100f).toInt()).coerceIn(15, 100)
+                if (::opacityBar.isInitialized) opacityBar.progress = pct - 15
+                if (::opacityLabel.isInitialized) opacityLabel.text = "Opacity $pct%"
                 if (mode == OverlayMode.PASS_SOUND && visibility == View.VISIBLE) {
                     post { rebuildTouchStrips() }
                 }
@@ -249,6 +254,36 @@ class OverlayService : Service() {
             })
         }
         editControls.addView(widthBar, LinearLayout.LayoutParams(dp(276), dp(30)))
+
+        // Line transparency / opacity slider
+        val opacityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        opacityLabel = TextView(this).apply {
+            text = "Opacity ${(canvasView.shapeAlpha * 100).toInt()}%"
+            textSize = 11f
+            setTextColor(Neon.MUTED)
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        opacityBar = SeekBar(this).apply {
+            max = 85 // maps to 15% .. 100%
+            progress = ((canvasView.shapeAlpha * 100f).toInt() - 15).coerceIn(0, 85)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val pct = (progress + 15).coerceIn(15, 100)
+                    opacityLabel.text = "Opacity $pct%"
+                    if (fromUser) canvasView.shapeAlpha = pct / 100f
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    canvasView.commitOpacity()
+                }
+            })
+        }
+        opacityRow.addView(opacityLabel, LinearLayout.LayoutParams(dp(78), LinearLayout.LayoutParams.WRAP_CONTENT))
+        opacityRow.addView(opacityBar, LinearLayout.LayoutParams(0, dp(28), 1f))
+        editControls.addView(opacityRow, LinearLayout.LayoutParams(dp(276), dp(30)))
 
         panel.addView(editControls)
 

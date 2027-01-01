@@ -78,7 +78,8 @@ data class SavedShapes(
     val nextId: Int,
     val canvasWidth: Int,
     val canvasHeight: Int,
-    val showLabels: Boolean
+    val showLabels: Boolean,
+    val shapeAlpha: Float = 0.70f
 )
 
 object ShapeStorage {
@@ -91,7 +92,8 @@ object ShapeStorage {
         nextId: Int,
         canvasWidth: Int,
         canvasHeight: Int,
-        showLabels: Boolean
+        showLabels: Boolean,
+        shapeAlpha: Float = 0.70f
     ) {
         val arr = JSONArray()
         shapes.forEach { s ->
@@ -113,6 +115,7 @@ object ShapeStorage {
             put("w", canvasWidth)
             put("h", canvasHeight)
             put("showLabels", showLabels)
+            put("alpha", shapeAlpha.toDouble())
             put("shapes", arr)
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -150,7 +153,8 @@ object ShapeStorage {
                 nextId = root.optInt("nextId", (shapes.maxOfOrNull { it.id } ?: 0) + 1),
                 canvasWidth = root.optInt("w", 0),
                 canvasHeight = root.optInt("h", 0),
-                showLabels = root.optBoolean("showLabels", true)
+                showLabels = root.optBoolean("showLabels", true),
+                shapeAlpha = root.optDouble("alpha", 0.70).toFloat().coerceIn(0.15f, 1f)
             )
         } catch (_: Exception) {
             null
