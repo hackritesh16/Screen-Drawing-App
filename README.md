@@ -1,29 +1,28 @@
-# NK DRAW — Floating Screen Drawing for Android
+# NK DRAW — Lines, Circles & Sound Overlay
 
-NK DRAW is a lightweight Android overlay that lets you draw annotations over games and other apps. It does not read, modify, or interact with game data.
+A simple Android floating overlay for drawing and moving **lines** and **circles** over any app, with manually configurable spoken sounds (**Long**, **Medium**, **Short**).
 
 ## Features
-- Floating, movable two-row toolbar
-- Freehand pen, straight line, circle, rectangle, and arrow
-- Cyan, purple, and yellow drawing colors
-- Brush size controls
-- Undo and clear
-- Hide/show drawings
-- DRAW mode captures screen touches; LOCK mode makes the drawing canvas touch-through so the underlying app can be used
-- Foreground notification while the overlay is active
+- Simple tools: **Move**, **Line**, **Circle**, and a quick **3 Lines** preset (`L1` = Long, `L2` = Medium, `L3` = Short)
+- Select any line or circle to **drag/move**, **resize/rotate** via handles, change **color** & **thickness**, assign **sound** (`Off`, `Long`, `Medium`, `Short`), or **delete**
+- **3 Modes**:
+  - **EDIT**: Draw, move, resize, rotate, and configure sounds
+  - **PLAY**: Tap or swipe across lines/circles to play their assigned spoken sound (`Long` / `Medium` / `Short`) with visual glow feedback
+  - **LOCK**: Touch passes straight through to the app below
+- Auto-saves all shapes, positions, colors, labels toggle, and assigned sounds
+- Undo, Redo, Clear, Labels toggle, Hide/Show, and minimizable floating `NK` bubble
+- Spoken voice cues powered by Android TextToSpeech + cached `SoundPool` for low latency
 
 ## Build
 Open this repository in Android Studio (JDK 17, Android SDK 35), then run **Build > Build APK(s)**.
 
-A GitHub Actions workflow also builds a debug APK on every push to `main`. Download the `NK-DRAW-debug` artifact from the successful Actions run.
+A GitHub Actions workflow automatically builds a debug APK on every push to `main`. Download the `NK-DRAW-debug` artifact from the successful Actions run.
 
 ## Install and use
 1. Install the debug APK.
-2. Open NK DRAW and grant **Display over other apps**.
-3. Tap **START DRAWING**.
-4. In the overlay, tap **DRAW**, select a tool, and draw.
-5. Tap **LOCK** to let touches pass through to the game/app.
-6. Tap **CLOSE** to stop the overlay.
-
-## Important behavior
-In DRAW mode, the full-screen drawing layer receives touch input, so the underlying game cannot be controlled while actively drawing. Switch to LOCK before playing. Android may show a persistent notification while the overlay service is active.
+2. Open **NK DRAW**, optionally test **Long / Medium / Short** sounds, then grant **Display over other apps**.
+3. Tap **START OVERLAY**.
+4. In **EDIT** mode, draw lines/circles or tap **3 Lines**, select any shape, and assign **Off / Long / Medium / Short**.
+5. Switch to **PLAY** mode to tap/swipe shapes and hear their sounds.
+6. Switch to **LOCK** mode to let touches pass through to the app/game underneath.
+7. Tap **✕** to close the overlay.
