@@ -332,8 +332,21 @@ class OverlayService : Service() {
     private fun setMinimized(minimized: Boolean) {
         panel.visibility = if (minimized) View.GONE else View.VISIBLE
         bubble.visibility = if (minimized) View.VISIBLE else View.GONE
-        if (minimized && mode != OverlayMode.LOCK) setMode(OverlayMode.LOCK)
+        updateBubbleStyle()
         root.post { moveToolbar(rootParams.x, rootParams.y) }
+    }
+
+    private fun updateBubbleStyle() {
+        val (accent, tag) = when (mode) {
+            OverlayMode.EDIT -> Neon.CYAN to "EDIT"
+            OverlayMode.PLAY -> Neon.GREEN to "PLAY"
+            OverlayMode.LOCK -> Neon.PURPLE to "LOCK"
+        }
+        bubble.text = "NK\n$tag"
+        bubble.textSize = 10f
+        bubble.setLineSpacing(0f, 1.05f)
+        bubble.setTextColor(accent)
+        bubble.background = rounded(Neon.PANEL, 26, accent, strokeDp = 2)
     }
 
     private fun setMode(next: OverlayMode) {
@@ -363,6 +376,7 @@ class OverlayService : Service() {
         }
 
         applyTouchMode()
+        updateBubbleStyle()
         if (canvasView.isAttachedToWindow) wm.updateViewLayout(canvasView, canvasParams)
         root.post { moveToolbar(rootParams.x, rootParams.y) }
     }

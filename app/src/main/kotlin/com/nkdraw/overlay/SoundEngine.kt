@@ -14,14 +14,16 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Plays spoken "Long", "Medium", and "Short" cues.
- * Pre-synthesizes WAV files into cacheDir for low-latency SoundPool playback,
+ * Pre-synthesizes WAV files safely via temp-file rename for low-latency SoundPool playback,
  * with live TextToSpeech and ToneGenerator fallbacks.
  */
 class SoundEngine(context: Context) {
+    private data class PendingSynthesis(val sound: SoundType, val tmpFile: File, val finalFile: File)
+
     private val appContext = context.applicationContext
     private val sampleIds = ConcurrentHashMap<SoundType, Int>()
     private val readySamples = ConcurrentHashMap.newKeySet<Int>()
-    private val utteranceToSound = ConcurrentHashMap<String, Pair<SoundType, File>>()
+    private val pendingSyntheses = ConcurrentHashMap<String, PendingSynthesis>()
 
     private val audioAttrs = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -68,19 +70,32 @@ class SoundEngine(context: Context) {
                 }
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
+
                     override fun onDone(utteranceId: String?) {
                         if (released || utteranceId == null) return
-                        val entry = utteranceToSound.remove(utteranceId) ?: return
-                        val (sound, file) = entry
-                        if (file.exists() && file.length() > 44L) {
-                            val id = soundPool.load(file.absolutePath, 1)
-                            if (id > 0) sampleIds[sound] = id
+                        val pending = pendingSyntheses.remove(utteranceId) ?: return
+                        if (pending.tmpFile.exists() && pending.tmpFile.length() > MIN_WAV_BYTES) {
+                            if (pending.finalFile.exists()) pending.finalFile.delete()
+                            val moved = pending.tmpFile.renameTo(pending.finalFile)
+                            val target = if (moved) pending.finalFile else pending.tmpFile
+                            val id = soundPool.load(target.absolutePath, 1)
+                            if (id > 0) sampleIds[pending.sound] = id
+                        } else {
+                            pending.tmpFile.delete()
                         }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        cleanupPending(utteranceId)
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        if (utteranceId != null) utteranceToSound.remove(utteranceId)
+                        cleanupPending(utteranceId)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        cleanupPending(utteranceId)
                     }
                 })
                 ttsReady = true
@@ -89,27 +104,38 @@ class SoundEngine(context: Context) {
         }
     }
 
+    private fun cleanupPending(utteranceId: String?) {
+        if (utteranceId == null) return
+        val pending = pendingSyntheses.remove(utteranceId) ?: return
+        pending.tmpFile.delete()
+    }
+
     private fun prewarmSounds(engine: TextToSpeech) {
         val cache = File(appContext.cacheDir, "nk_tts")
         if (!cache.exists()) cache.mkdirs()
 
         listOf(SoundType.LONG, SoundType.MEDIUM, SoundType.SHORT).forEach { sound ->
             val text = sound.spokenText ?: return@forEach
-            val file = File(cache, "nk_${sound.name.lowercase(Locale.US)}.wav")
-            if (file.exists() && file.length() > 44L) {
-                val id = soundPool.load(file.absolutePath, 1)
+            val finalFile = File(cache, "nk_${sound.name.lowercase(Locale.US)}.wav")
+            if (finalFile.exists() && finalFile.length() > MIN_WAV_BYTES) {
+                val id = soundPool.load(finalFile.absolutePath, 1)
                 if (id > 0) sampleIds[sound] = id
                 return@forEach
             }
+            if (finalFile.exists()) finalFile.delete()
+
+            val tmpFile = File(cache, "nk_${sound.name.lowercase(Locale.US)}.wav.tmp")
+            if (tmpFile.exists()) tmpFile.delete()
+
             val utteranceId = "prewarm_${sound.name}"
-            utteranceToSound[utteranceId] = sound to file
+            pendingSyntheses[utteranceId] = PendingSynthesis(sound, tmpFile, finalFile)
             try {
-                val result = engine.synthesizeToFile(text, Bundle(), file, utteranceId)
+                val result = engine.synthesizeToFile(text, Bundle(), tmpFile, utteranceId)
                 if (result != TextToSpeech.SUCCESS) {
-                    utteranceToSound.remove(utteranceId)
+                    cleanupPending(utteranceId)
                 }
             } catch (_: Exception) {
-                utteranceToSound.remove(utteranceId)
+                cleanupPending(utteranceId)
             }
         }
     }
@@ -120,14 +146,19 @@ class SoundEngine(context: Context) {
 
         val sampleId = sampleIds[sound]
         if (sampleId != null && readySamples.contains(sampleId)) {
-            soundPool.play(sampleId, 1f, 1f, 1, 0, 1f)
-            return
+            val streamId = soundPool.play(sampleId, 1f, 1f, 1, 0, 1f)
+            if (streamId != 0) return
         }
 
         val engine = tts
         if (ttsReady && engine != null) {
             try {
-                val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "play_${sound.name}_${System.nanoTime()}")
+                val res = engine.speak(
+                    text,
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "play_${sound.name}_${System.nanoTime()}"
+                )
                 if (res == TextToSpeech.SUCCESS) return
             } catch (_: Exception) {
                 // Fall through to ToneGenerator fallback below.
@@ -157,7 +188,7 @@ class SoundEngine(context: Context) {
     fun release() {
         released = true
         ttsReady = false
-        utteranceToSound.clear()
+        pendingSyntheses.clear()
         readySamples.clear()
         sampleIds.clear()
         try {
@@ -175,5 +206,9 @@ class SoundEngine(context: Context) {
         } catch (_: Exception) {
         }
         toneGenerator = null
+    }
+
+    private companion object {
+        const val MIN_WAV_BYTES = 1024L
     }
 }
