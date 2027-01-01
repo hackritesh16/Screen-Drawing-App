@@ -14,6 +14,7 @@ enum class Tool(val label: String) {
 enum class OverlayMode(val label: String) {
     EDIT("EDIT"),
     PLAY("PLAY"),
+    PASS_SOUND("PASS"),
     LOCK("LOCK")
 }
 

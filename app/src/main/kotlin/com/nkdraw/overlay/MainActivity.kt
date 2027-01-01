@@ -68,8 +68,9 @@ class MainActivity : Activity() {
 
         root.addView(label(
             "EDIT: Draw Line/Circle, move & resize, tap 3 Lines preset, and assign Long / Medium / Short.\n\n" +
-                "PLAY: Tap or swipe a line/circle to speak its sound.\n\n" +
-                "LOCK: Passes touches straight through to the app below.",
+                "PLAY: Full screen drag/swipe across lines to hear sound.\n\n" +
+                "PASS: Rest of screen goes straight to the game; direct taps on lines/circles play sound.\n\n" +
+                "LOCK: Passes all touches straight through to the app below.",
             13f, Neon.MUTED
         ))
 

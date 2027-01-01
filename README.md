@@ -5,10 +5,11 @@ A simple Android floating overlay for drawing and moving **lines** and **circles
 ## Features
 - Simple tools: **Move**, **Line**, **Circle**, and a quick **3 Lines** preset (`L1` = Long, `L2` = Medium, `L3` = Short)
 - Select any line or circle to **drag/move**, **resize/rotate** via handles, change **color** & **thickness**, assign **sound** (`Off`, `Long`, `Medium`, `Short`), or **delete**
-- **3 Modes**:
+- **4 Modes** (all preserved when minimized to the `NK` bubble):
   - **EDIT**: Draw, move, resize, rotate, and configure sounds
-  - **PLAY**: Tap or swipe across lines/circles to play their assigned spoken sound (`Long` / `Medium` / `Short`) with visual glow feedback
-  - **LOCK**: Touch passes straight through to the app below
+  - **PLAY**: Full-screen tap/swipe across lines & circles to play their assigned spoken sound (`Long` / `Medium` / `Short`) with visual glow feedback
+  - **PASS** (`PASS+SOUND`): Keeps the rest of the screen fully pass-through for the underlying app/game while direct taps on sound-assigned lines/circles trigger their voice cue + glow
+  - **LOCK**: All touches pass straight through to the app below
 - Auto-saves all shapes, positions, colors, labels toggle, and assigned sounds
 - Undo, Redo, Clear, Labels toggle, Hide/Show, and minimizable floating `NK` bubble
 - Spoken voice cues powered by Android TextToSpeech + cached `SoundPool` for low latency

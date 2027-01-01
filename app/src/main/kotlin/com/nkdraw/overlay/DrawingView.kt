@@ -46,6 +46,7 @@ class DrawingView(context: Context) : View(context) {
     var onSelectionChanged: ((ShapeItem?) -> Unit)? = null
     var onSoundTriggered: ((SoundType) -> Unit)? = null
     var onShapesChanged: (() -> Unit)? = null
+    var onCanvasResized: (() -> Unit)? = null
 
     private var shapes: List<ShapeItem> = emptyList()
     private var nextId: Int = 1
@@ -149,9 +150,11 @@ class DrawingView(context: Context) : View(context) {
             savedCanvasH = h
             persist()
             invalidate()
+            onCanvasResized?.invoke()
         } else {
             savedCanvasW = w
             savedCanvasH = h
+            onCanvasResized?.invoke()
         }
     }
 
@@ -289,7 +292,7 @@ class DrawingView(context: Context) : View(context) {
         return when (mode) {
             OverlayMode.PLAY -> handlePlayTouch(event)
             OverlayMode.EDIT -> handleEditTouch(event)
-            OverlayMode.LOCK -> false
+            OverlayMode.PASS_SOUND, OverlayMode.LOCK -> false
         }
     }
 
@@ -570,6 +573,8 @@ class DrawingView(context: Context) : View(context) {
     }
 
     fun getSelectedShape(): ShapeItem? = shapes.firstOrNull { it.id == selectedId }
+
+    fun getShapes(): List<ShapeItem> = shapes
 
     fun flashShape(id: Int) {
         flashStartAt[id] = SystemClock.uptimeMillis()

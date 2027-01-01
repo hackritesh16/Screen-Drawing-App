@@ -9,10 +9,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,7 +23,15 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
@@ -34,7 +44,7 @@ class OverlayService : Service() {
     private lateinit var bubble: TextView
 
     private lateinit var editControls: LinearLayout
-    private lateinit var playHintBar: TextView
+    private lateinit var modeHintBar: TextView
     private lateinit var selectedLabel: TextView
     private lateinit var soundRow: LinearLayout
     private lateinit var styleRow: LinearLayout
@@ -50,7 +60,12 @@ class OverlayService : Service() {
     private val soundButtons = LinkedHashMap<SoundType, TextView>()
     private val colorDots = LinkedHashMap<Int, View>()
 
+    // Invisible per-shape touch windows used ONLY in PASS_SOUND mode.
+    private val touchStrips = ArrayList<View>()
+    private val stripCooldownAt = HashMap<Int, Long>()
+
     private var mode = OverlayMode.EDIT
+    private var destroyed = false
     private var updatingWidthBar = false
     private var widthDragStart: Pair<List<ShapeItem>, Int>? = null
 
@@ -65,6 +80,11 @@ class OverlayService : Service() {
         canvasView = DrawingView(this).apply {
             onSoundTriggered = { sound -> soundEngine.play(sound) }
             onSelectionChanged = { shape -> updateSelectionUi(shape) }
+            onCanvasResized = {
+                if (mode == OverlayMode.PASS_SOUND && visibility == View.VISIBLE) {
+                    post { rebuildTouchStrips() }
+                }
+            }
         }
         canvasParams = overlayParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -139,22 +159,20 @@ class OverlayService : Service() {
             chip("\u2715", weight = 0.9f) { stopSelf() }
         )))
 
-        // 3 Mode pills: EDIT | PLAY | LOCK (always visible)
+        // 4 Mode pills: EDIT | PLAY | PASS | LOCK (always visible)
         OverlayMode.entries.forEach { m ->
-            modeButtons[m] = chip(m.label) { setMode(m) }
+            modeButtons[m] = chip(m.label, textSizeSp = 11f) { setMode(m) }
         }
         panel.addView(row(modeButtons.values.toList()))
 
-        // Small hint shown in PLAY mode
-        playHintBar = TextView(this).apply {
-            text = "Tap or swipe lines: Long \u2022 Medium \u2022 Short"
+        // Mode hint line (shown in PLAY and PASS modes)
+        modeHintBar = TextView(this).apply {
             textSize = 11f
             gravity = Gravity.CENTER
-            setTextColor(Neon.GREEN)
             setPadding(dp(4), dp(4), dp(4), dp(2))
             visibility = View.GONE
         }
-        panel.addView(playHintBar, LinearLayout.LayoutParams(dp(276), LinearLayout.LayoutParams.WRAP_CONTENT))
+        panel.addView(modeHintBar, LinearLayout.LayoutParams(dp(276), LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // Full EDIT controls section
         editControls = LinearLayout(this).apply {
@@ -176,7 +194,7 @@ class OverlayService : Service() {
 
         // Selected shape status label
         selectedLabel = TextView(this).apply {
-            text = "Tap a line/circle to set sound"
+            text = "Tap a line or circle to move or set sound"
             textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(Neon.MUTED)
@@ -243,20 +261,20 @@ class OverlayService : Service() {
         }
         hideButton = chip("Hide") {
             val show = canvasView.visibility != View.VISIBLE
-            if (!show && mode != OverlayMode.LOCK) setMode(OverlayMode.LOCK)
+            if (!show) {
+                clearTouchStrips()
+                if (mode != OverlayMode.LOCK) setMode(OverlayMode.LOCK)
+            }
             canvasView.visibility = if (show) View.VISIBLE else View.INVISIBLE
             hideButton.text = if (show) "Hide" else "Show"
+            if (show && mode == OverlayMode.PASS_SOUND) rebuildTouchStrips()
         }
         clearButton = chip("Clear") { canvasView.clear() }
         panel.addView(row(listOf(undoButton, redoButton, labelsButton, hideButton, clearButton)))
 
         // Minimized floating bubble
         bubble = TextView(this).apply {
-            text = "NK"
-            textSize = 15f
             gravity = Gravity.CENTER
-            setTextColor(Neon.CYAN)
-            background = rounded(Neon.PANEL, 26, Neon.CYAN, strokeDp = 2)
             visibility = View.GONE
         }
         makeDraggable(bubble) { setMinimized(false) }
@@ -279,10 +297,15 @@ class OverlayService : Service() {
         return line
     }
 
-    private fun chip(label: String, weight: Float = 1f, action: () -> Unit): TextView {
+    private fun chip(
+        label: String,
+        weight: Float = 1f,
+        textSizeSp: Float = 12f,
+        action: () -> Unit
+    ): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 12f
+            textSize = textSizeSp
             gravity = Gravity.CENTER
             tag = weight
             setTextColor(Neon.TEXT)
@@ -340,6 +363,7 @@ class OverlayService : Service() {
         val (accent, tag) = when (mode) {
             OverlayMode.EDIT -> Neon.CYAN to "EDIT"
             OverlayMode.PLAY -> Neon.GREEN to "PLAY"
+            OverlayMode.PASS_SOUND -> Neon.GOLD to "PASS"
             OverlayMode.LOCK -> Neon.PURPLE to "LOCK"
         }
         bubble.text = "NK\n$tag"
@@ -358,16 +382,37 @@ class OverlayService : Service() {
         }
 
         editControls.visibility = if (next == OverlayMode.EDIT) View.VISIBLE else View.GONE
-        playHintBar.visibility = if (next == OverlayMode.PLAY) View.VISIBLE else View.GONE
         val editUtilVis = if (next == OverlayMode.EDIT) View.VISIBLE else View.GONE
         undoButton.visibility = editUtilVis
         redoButton.visibility = editUtilVis
         clearButton.visibility = editUtilVis
 
+        when (next) {
+            OverlayMode.PLAY -> {
+                modeHintBar.text = "Full screen drag/swipe: Long \u2022 Medium \u2022 Short"
+                modeHintBar.setTextColor(Neon.GREEN)
+                modeHintBar.visibility = View.VISIBLE
+            }
+            OverlayMode.PASS_SOUND -> {
+                val hasSoundShapes = canvasView.getShapes().any { it.sound != SoundType.NONE }
+                modeHintBar.text = if (hasSoundShapes) {
+                    "Screen free \u2022 Direct tap on line = sound"
+                } else {
+                    "No sound lines yet \u2014 assign in EDIT"
+                }
+                modeHintBar.setTextColor(Neon.GOLD)
+                modeHintBar.visibility = View.VISIBLE
+            }
+            else -> {
+                modeHintBar.visibility = View.GONE
+            }
+        }
+
         modeButtons.forEach { (m, btn) ->
             val accent = when (m) {
                 OverlayMode.EDIT -> Neon.CYAN
                 OverlayMode.PLAY -> Neon.GREEN
+                OverlayMode.PASS_SOUND -> Neon.GOLD
                 OverlayMode.LOCK -> Neon.PURPLE
             }
             val active = m == next
@@ -378,7 +423,159 @@ class OverlayService : Service() {
         applyTouchMode()
         updateBubbleStyle()
         if (canvasView.isAttachedToWindow) wm.updateViewLayout(canvasView, canvasParams)
+
+        if (next == OverlayMode.PASS_SOUND && canvasView.visibility == View.VISIBLE) {
+            rebuildTouchStrips()
+        } else {
+            clearTouchStrips()
+        }
+
         root.post { moveToolbar(rootParams.x, rootParams.y) }
+    }
+
+    private fun clearTouchStrips() {
+        touchStrips.forEach { strip ->
+            if (strip.isAttachedToWindow) {
+                try {
+                    wm.removeView(strip)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        touchStrips.clear()
+        stripCooldownAt.clear()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun rebuildTouchStrips() {
+        clearTouchStrips()
+        if (mode != OverlayMode.PASS_SOUND || canvasView.visibility != View.VISIBLE) return
+
+        val screenW = if (canvasView.width > 0) canvasView.width else resources.displayMetrics.widthPixels
+        val screenH = if (canvasView.height > 0) canvasView.height else resources.displayMetrics.heightPixels
+        val soundShapes = canvasView.getShapes().filter { it.sound != SoundType.NONE }
+        if (soundShapes.isEmpty()) return
+
+        var addedCount = 0
+        for (shape in soundShapes) {
+            if (addedCount >= MAX_STRIP_WINDOWS) break
+            val rects = computeTouchRects(shape, screenW, screenH)
+            for (r in rects) {
+                if (addedCount >= MAX_STRIP_WINDOWS) break
+                val view = View(this).apply {
+                    setBackgroundColor(Color.TRANSPARENT)
+                    setOnTouchListener { _, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                                triggerStripSound(shape)
+                            }
+                        }
+                        true
+                    }
+                }
+                val params = WindowManager.LayoutParams(
+                    r.width,
+                    r.height,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = r.x
+                    y = r.y
+                }
+                try {
+                    wm.addView(view, params)
+                    touchStrips.add(view)
+                    addedCount++
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // Keep toolbar / NK bubble above all touch strips.
+        if (touchStrips.isNotEmpty()) {
+            root.post {
+                if (!destroyed && mode == OverlayMode.PASS_SOUND && root.isAttachedToWindow) {
+                    try {
+                        wm.removeView(root)
+                        wm.addView(root, rootParams)
+                        moveToolbar(rootParams.x, rootParams.y)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerStripSound(shape: ShapeItem) {
+        val now = SystemClock.uptimeMillis()
+        val last = stripCooldownAt[shape.id] ?: 0L
+        if (now - last < STRIP_COOLDOWN_MS) return
+        stripCooldownAt[shape.id] = now
+        canvasView.flashShape(shape.id)
+        soundEngine.play(shape.sound)
+    }
+
+    private data class StripRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+    private fun computeTouchRects(s: ShapeItem, screenW: Int, screenH: Int): List<StripRect> {
+        val halfThick = max((s.strokeWidth * 0.5f + dp(10)).roundToInt(), dp(18))
+        val out = ArrayList<StripRect>()
+
+        fun addClamped(cx: Float, cy: Float, w: Float, h: Float) {
+            val left = (cx - w * 0.5f).roundToInt().coerceIn(0, max(0, screenW - dp(8)))
+            val top = (cy - h * 0.5f).roundToInt().coerceIn(0, max(0, screenH - dp(8)))
+            val rw = w.roundToInt().coerceIn(dp(12), max(dp(12), screenW - left))
+            val rh = h.roundToInt().coerceIn(dp(12), max(dp(12), screenH - top))
+            out.add(StripRect(left, top, rw, rh))
+        }
+
+        if (s.kind == ShapeKind.LINE) {
+            val dx = s.x2 - s.x1
+            val dy = s.y2 - s.y1
+            val len = hypot(dx, dy)
+            val snapTol = dp(18).toFloat()
+            when {
+                abs(dy) <= snapTol -> {
+                    val cx = (s.x1 + s.x2) * 0.5f
+                    val cy = (s.y1 + s.y2) * 0.5f
+                    addClamped(cx, cy, len + dp(12), (halfThick * 2).toFloat())
+                }
+                abs(dx) <= snapTol -> {
+                    val cx = (s.x1 + s.x2) * 0.5f
+                    val cy = (s.y1 + s.y2) * 0.5f
+                    addClamped(cx, cy, (halfThick * 2).toFloat(), len + dp(12))
+                }
+                else -> {
+                    val tile = (halfThick * 2).coerceIn(dp(32), dp(46)).toFloat()
+                    val count = ceil(len / dp(30).toFloat()).toInt().coerceIn(2, 12)
+                    for (i in 0 until count) {
+                        val t = if (count == 1) 0.5f else i.toFloat() / (count - 1).toFloat()
+                        addClamped(s.x1 + dx * t, s.y1 + dy * t, tile, tile)
+                    }
+                }
+            }
+        } else {
+            val r = s.radius
+            if (r < dp(36)) {
+                val size = max(r * 2f + dp(16), (halfThick * 2).toFloat())
+                addClamped(s.x1, s.y1, size, size)
+            } else {
+                // Keep center pass-through; place compact touch tiles along the circle edge.
+                val circumference = (2.0 * PI * r).toFloat()
+                val count = ceil(circumference / dp(42).toFloat()).toInt().coerceIn(6, 12)
+                val tile = max(dp(30), halfThick * 2 - dp(4)).toFloat()
+                for (i in 0 until count) {
+                    val angle = (2.0 * PI * i) / count
+                    val px = s.x1 + r * cos(angle).toFloat()
+                    val py = s.y1 + r * sin(angle).toFloat()
+                    addClamped(px, py, tile, tile)
+                }
+            }
+        }
+        return out
     }
 
     private fun selectTool(tool: Tool) {
@@ -453,13 +650,14 @@ class OverlayService : Service() {
 
     private fun applyTouchMode() {
         val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        canvasParams.flags = if (mode == OverlayMode.LOCK) {
+        val passThroughCanvas = mode == OverlayMode.LOCK || mode == OverlayMode.PASS_SOUND
+        canvasParams.flags = if (passThroughCanvas) {
             base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         } else {
             base
         }
-        // Android 12+ blocks touches through an opaque overlay, so lower its opacity when locked.
-        canvasParams.alpha = if (mode == OverlayMode.LOCK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        // Android 12+ blocks touches through an opaque overlay, so lower its opacity when pass-through.
+        canvasParams.alpha = if (passThroughCanvas && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (getSystemService(Context.INPUT_SERVICE) as InputManager).maximumObscuringOpacityForTouch
         } else {
             1f
@@ -468,7 +666,10 @@ class OverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        root.post { moveToolbar(rootParams.x, rootParams.y) }
+        root.post {
+            moveToolbar(rootParams.x, rootParams.y)
+            if (mode == OverlayMode.PASS_SOUND) rebuildTouchStrips()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -477,6 +678,8 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        clearTouchStrips()
         if (::canvasView.isInitialized && canvasView.isAttachedToWindow) wm.removeView(canvasView)
         if (::root.isInitialized && root.isAttachedToWindow) wm.removeView(root)
         if (::soundEngine.isInitialized) soundEngine.release()
@@ -487,5 +690,7 @@ class OverlayService : Service() {
 
     private companion object {
         const val ACTION_STOP = "com.nkdraw.overlay.STOP"
+        const val MAX_STRIP_WINDOWS = 40
+        const val STRIP_COOLDOWN_MS = 180L
     }
 }
